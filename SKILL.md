@@ -28,19 +28,50 @@ forms (arXiv preprint, published journal article, open-access copy).
   gives open-access PDFs. If both fail, capture Scholar in a real browser
   session and inject the results with `--from-json` (CDP path below).
 - **Unpaywall** (api.unpaywall.org) — open-access PDF locations for DOIs. Requires an email (`UNPAYWALL_EMAIL`).
+- **Semantic Scholar** (api.semanticscholar.org) — free fallback, no key needed; set `S2_API_KEY` (free key from semanticscholar.org/product/api) for higher rate limits. Retries once with backoff on 429.
 
 ### Google Scholar browser/CDP path
 
-When Scholar blocks the scripted scrape (datacenter IPs often are), use a
-real browser session — ideally the user's Chrome via CDP (logged-in state,
-less fingerprinting):
+Scholar blocks scripted scrapes from datacenter IPs. The pipeline escalates
+automatically: HTTP scrape blocked → Chrome CDP (if reachable) → Semantic
+Scholar API. You can also force it with `--cdp`.
 
-1. Open `https://scholar.google.com/scholar?q=<query>` in the browser.
-2. Dump the rendered results as JSON with the same candidate shape
-   (`source`, `title`, `authors`, `year`, `venue`, `url`, `pdf_url`,
-   `cluster_id`, `version_hint`).
-3. `uv run scripts/scholar.py --from-json /tmp/scholar_captured.json`
-4. Continue with the normal menu / `--pick N` flow.
+The CDP mode drives a real Chrome — ideally the user's own (logged-in state,
+real fingerprint) — and gets the same candidates **plus** the [PDF] links
+Scholar shows (author copies, course sites) **plus** BibTeX per result via
+the cite popup. This is the strongest "try hard to get a PDF" path.
+
+**macOS launch recipe** (Chrome 149+ refuses CDP on the default profile dir —
+must use a non-default `--user-data-dir`):
+
+```bash
+# Kill Chrome first, then launch the copy-of-profile approach:
+cp -R "$HOME/Library/Application Support/Google/Chrome/Default" "$HOME/.hermes/chrome-data/Default"
+cp "$HOME/Library/Application Support/Google/Chrome/Local State" "$HOME/.hermes/chrome-data/"
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --remote-debugging-port=9222 --user-data-dir="$HOME/.hermes/chrome-data" \
+  --profile-directory="Default" --no-first-run
+# Verify: curl http://127.0.0.1:9222/json/version
+```
+
+Then:
+
+```bash
+# Force CDP search (auto-fallback to Semantic Scholar if no Chrome is up)
+uv run scripts/scholar.py "Time series momentum" --cdp
+
+# Include BibTeX for the first 3 results (cite popup -> scholar.bib)
+uv run scripts/scholar.py "Time series momentum" --cdp --bibtex 3
+
+# The full ingest pipeline in CDP mode:
+uv run scripts/smart_ingest.py "Time series momentum" --cdp
+```
+
+CDP endpoint: default `http://127.0.0.1:9222`, override with `--cdp-url` or
+the `CDP_URL` env var. The WebSocket/HTTP client is stdlib-only (no deps).
+
+Fallback chain recap: scrape → CDP → Semantic Scholar → `--from-json` (an
+agent can dump a browser page and inject it as JSON).
 
 Google PSE (Programmable Search Engine) does NOT work for Scholar — its
 index excludes scholar.google.com, so a CSE query returns nothing useful.
@@ -109,7 +140,8 @@ Scripts are stdlib-only Python — no dependencies, `uv run` or `python3` both w
 ## Pitfalls
 
 - **No email → no OA PDFs.** Unpaywall silently returns nothing without `UNPAYWALL_EMAIL`.
-- **Scholar blocks scripted scrapes** from datacenter IPs. The pipeline detects block pages ("unusual traffic", captcha) and falls back to Semantic Scholar automatically — but version-cluster enumeration is then lost, so prefer the browser/CDP `--from-json` path for full version lists. Keep scrape volume low (polite 1s pacing, expand at most 3 clusters) and never retry in a tight loop.
+- **Scholar blocks scripted scrapes** from datacenter IPs. The pipeline detects block pages ("unusual traffic", captcha) and escalates: CDP browser if reachable, else Semantic Scholar — but version-cluster enumeration is then lost, so use `--cdp` for full version lists + PDF links + BibTeX. Keep scrape volume low (polite 1s pacing, expand at most 3 clusters) and never retry in a tight loop.
+- **CDP needs a running Chrome.** `--cdp` with no Chrome on the endpoint prints a hint and falls back to Semantic Scholar. Chrome 149+ requires a non-default `--user-data-dir` (see launch recipe above).
 - **Google PSE is not a Scholar workaround.** Programmable Search Engine's index excludes scholar.google.com; a CSE query returns nothing useful.
 - **Crossref rate limits.** Always include `mailto=` in queries; keep `--max` modest.
 - **arXiv DOIs are DataCite** (`10.48550/arXiv.xxxx`) — Unpaywall usually has no OA copy for those; the arXiv PDF is the attachment.

@@ -53,6 +53,9 @@ def main() -> int:
     ap.add_argument("query", help="Title, DOI (10.xxxx/...), or arXiv ID (e.g. 1706.03762)")
     ap.add_argument("--no-scholar", action="store_true",
                     help="skip Google Scholar / Semantic Scholar search (arXiv + Crossref only)")
+    ap.add_argument("--cdp", action="store_true",
+                    help="force Scholar search through Chrome CDP (auto-used if HTTP scrape is blocked)")
+    ap.add_argument("--cdp-url", default="", help="CDP endpoint (default http://127.0.0.1:9222, or $CDP_URL)")
     ap.add_argument("--pick", type=int, help="skip the prompt and pick candidate N from the menu")
     ap.add_argument("--max", type=int, default=5)
     ap.add_argument("--email", default=os.environ.get("UNPAYWALL_EMAIL", ""), help="email for Unpaywall OA lookup")
@@ -74,11 +77,12 @@ def main() -> int:
             print(f"{label} search failed: {e}", file=sys.stderr)
     if not args.no_scholar:
         try:
-            res = scholar.search(args.query, args.max, expand_clusters=3)
+            res = scholar.search(args.query, args.max, expand_clusters=3,
+                                 use_cdp=args.cdp, cdp_url=args.cdp_url)
             cands += res["candidates"]
             if res["scholar_blocked"]:
                 print("Note: Google Scholar blocked; used Semantic Scholar. "
-                      "Full version lists need the browser/CDP --from-json path.",
+                      "Use --cdp for a browser path, or --from-json (see SKILL.md).",
                       file=sys.stderr)
         except Exception as e:
             print(f"scholar search failed: {e}", file=sys.stderr)
