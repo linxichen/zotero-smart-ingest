@@ -129,6 +129,19 @@ Scripts are stdlib-only Python — no dependencies, `uv run` or `python3` both w
 7. Upload the PDF via the v3 three-step flow: create child attachment item → request upload authorization (md5/filename/filesize/mtime) → POST prefix+file+suffix to the storage URL → register the upload. (Local API fallback: legacy multipart with `file` + `params`.)
 8. Read the item back and report the title + zotero:// link.
 
+## PDF hunting (when Unpaywall has no OA copy)
+
+"Try hard for the PDF" playbook, in order:
+
+1. **Semantic Scholar openAccessPdf** — `https://api.semanticscholar.org/graph/v1/paper/DOI:<doi>?fields=openAccessPdf` (worked for the Hansen JBES paper: green SSRN copy).
+2. **Scholar result PDF links** (`gs_or_ggsm` / `[PDF]`) — author copies, course sites; best via `--cdp`.
+3. **Author homepage / working-paper series** (RePEc/IDEAS pages list other versions).
+4. **Institutional repositories** — e.g. UNC Carolina Digital Repository hosts postprints of highly-cited papers (live downloads sit behind a JS bot challenge; the Wayback snapshot of the `/downloads/<id>` URL bypasses it).
+5. **Wayback Machine** — snapshot the known PDF URL or CDX-search `web.stanford.edu/~peterhansen*` style paths.
+6. **SSRN delivery** (`papers.ssrn.com/sol3/Delivery.cfm?abstractid=<id>`) needs a session cookie from first visiting the abstract page — curl alone returns HTML; use a real browser (CDP) if needed.
+
+JSTOR stable URLs map to the published DOI via Crossref (`query.bibliographic` + `filter=container-title:`); the DOI is what the pipeline wants as input.
+
 ## Verification checklist
 
 - [ ] Menu shows grouped versions, not a flat pile of duplicates.
