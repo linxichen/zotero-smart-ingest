@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Create items in Zotero and attach PDFs, via the Zotero API.
+
+Two backends:
+  * Web API (default): https://api.zotero.org — needs an API key + user ID.
+  * Local API: http://localhost:23119/api — Zotero desktop must be running;
+    user ID is "0". Writes may need the API key shown in Zotero preferences.
+
+Env vars: ZOTERO_API_KEY, ZOTERO_USER_ID (or pass --api-key / --user-id).
+Per the user's convention, API keys may live in 1Password — look there first.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+USER_AGENT = "zotero-smart-ingest/0.1 (open research ingest; +https://github.com/linxichen/zotero-smart-ingest)"
+ZOTERO_WEB = "https://api.zotero.org"
+ZOTERO_LOCAL = "http://localhost:23119/api"
+
+
+def _request(method: str, url: str, key: str | None = None, body: bytes | None = None,
+             headers: dict | None = None, timeout: int = 90) -> tuple[int, dict]:
+    h = {"User-Agent": USER_AGENT}
+    if key:
+        h["Zotero-API-Key"] = key
+    if headers:
+        h.update(headers)
+    req = urllib.request.Request(url, data=body, headers=h, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+            return resp.status, json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")
+        try:
+            detail = json.dumps(json.loads(detail), ensure_ascii=False)
+        except Exception:
+            pass
+        return e.code, {"error": detail[:600]}
+
+
+def build_item(cand: dict) -> dict:
+    """Build a Zotero v3 item JSON from a candidate dict (see candidates.py)."""
+    creators = []
+    for a in cand.get("authors", [])[:25]:
+        if ", " in a:
+            fam, _, given = a.partition(", ")
+        else:
+            fam, given = a, ""
+        creators.append({"creatorType": "author", "firstName": given.strip(), "lastName": fam.strip()})
+    if cand.get("source") == "arxiv":
+        return {
+            "itemType": "preprint",
+            "title": cand.get("title", "Untitled"),
+            "creators": creators,
+            "date": (cand.get("published") or "")[:4],
+            "abstractNote": cand.get("abstract", ""),
+            "repository": "arXiv",
+            "archiveID": cand.get("arxiv_id", ""),
+            "url": f"https://arxiv.org/abs/{cand.get('arxiv_id', '')}",
+            "DOI": cand.get("doi", ""),
+            "extra": f"arXiv:{cand.get('arxiv_id', '')}",
+            "tags": [{"tag": "agent-ingested"}],
+        }
+    return {
+        "itemType": "journalArticle",
+        "title": cand.get("title", "Untitled"),
+        "creators": creators,
+        "date": str(cand.get("year") or ""),
+        "publicationTitle": cand.get("venue", ""),
+        "DOI": cand.get("doi", ""),
+        "abstractNote": cand.get("abstract", ""),
+        "tags": [{"tag": "agent-ingested"}],
+    }
+
+
+def create_item(item: dict, api_key: str, user_id: str, local: bool = False) -> str:
+    base = ZOTERO_LOCAL if local else ZOTERO_WEB
+    status, resp = _request("POST", f"{base}/users/{user_id}/items", key=api_key,
+                            body=json.dumps([item]).encode(),
+                            headers={"Content-Type": "application/json"})
+    if status != 200 or not resp.get("successful"):
+        raise RuntimeError(f"Zotero item creation failed (HTTP {status}): {resp}")
+    return resp["successful"]["0"]["key"]
+
+
+def attach_pdf(pdf_path: str, parent_key: str, api_key: str, user_id: str, local: bool = False) -> str:
+    """Attach a PDF under a parent item.
+
+    Web API (v3): three-step upload — (1) create the child attachment item,
+    (2) request upload authorization (md5/filename/filesize/mtime), (3) POST
+    prefix+file+suffix to the returned URL, (4) register the upload. See
+    https://www.zotero.org/support/dev/web_api/v3/file_upload
+    Local API: legacy multipart POST (older Zotero desktops).
+    """
+    import hashlib
+    import uuid
+    base = ZOTERO_LOCAL if local else ZOTERO_WEB
+    with open(pdf_path, "rb") as f:
+        file_bytes = f.read()
+    md5 = hashlib.md5(file_bytes).hexdigest()
+    fname = os.path.basename(pdf_path)
+    mtime_ms = int(os.path.getmtime(pdf_path) * 1000)
+
+    if local:
+        # Legacy single-step multipart (older desktop API).
+        params = json.dumps({"parentItem": parent_key, "contentType": "application/pdf",
+                             "linkMode": "imported_file", "title": fname})
+        boundary = "----zotero" + uuid.uuid4().hex
+        body = (
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+            f"filename=\"{fname}\"\r\nContent-Type: application/pdf\r\n\r\n".encode()
+            + file_bytes + b"\r\n"
+            + f"--{boundary}\r\nContent-Disposition: form-data; name=\"params\"\r\n\r\n{params}\r\n".encode()
+            + f"--{boundary}--\r\n".encode()
+        )
+        status, resp = _request("POST", f"{base}/users/{user_id}/items", key=api_key, body=body,
+                                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+        if status not in (200, 201) or not resp.get("successful"):
+            raise RuntimeError(f"Zotero PDF attachment failed (HTTP {status}): {resp}")
+        return resp["successful"]["0"]["key"]
+
+    # --- Web API v3: three-step upload ---
+    # 1. Create the child attachment item.
+    att = {"itemType": "attachment", "parentItem": parent_key, "linkMode": "imported_file",
+           "title": fname, "contentType": "application/pdf", "filename": fname,
+           "tags": [], "relations": {}}
+    status, resp = _request("POST", f"{base}/users/{user_id}/items", key=api_key,
+                            body=json.dumps([att]).encode(),
+                            headers={"Content-Type": "application/json"})
+    if status != 200 or not resp.get("successful"):
+        raise RuntimeError(f"Zotero attachment item creation failed (HTTP {status}): {resp}")
+    att_key = resp["successful"]["0"]["key"]
+
+    # 2. Request upload authorization.
+    auth_body = urllib.parse.urlencode({"md5": md5, "filename": fname,
+                                        "filesize": len(file_bytes), "mtime": mtime_ms})
+    status, resp = _request("POST", f"{base}/users/{user_id}/items/{att_key}/file",
+                            key=api_key, body=auth_body.encode(),
+                            headers={"Content-Type": "application/x-www-form-urlencoded",
+                                     "If-None-Match": "*"})
+    if status == 200 and resp.get("exists"):
+        return att_key
+    if status != 200:
+        raise RuntimeError(f"Zotero upload authorization failed (HTTP {status}): {resp}")
+
+    # 3. POST prefix + file + suffix to the given URL.
+    body = resp["prefix"].encode() + file_bytes + resp["suffix"].encode()
+    status, resp2 = _request("POST", resp["url"], body=body,
+                             headers={"Content-Type": resp["contentType"]})
+    if status != 201:
+        raise RuntimeError(f"Zotero file upload to storage failed (HTTP {status}): {resp2}")
+
+    # 4. Register the upload.
+    status, resp3 = _request("POST", f"{base}/users/{user_id}/items/{att_key}/file?upload={resp['uploadKey']}",
+                             key=api_key, body=b"",
+                             headers={"Content-Type": "application/x-www-form-urlencoded",
+                                      "If-None-Match": "*"})
+    if status != 204:
+        raise RuntimeError(f"Zotero upload registration failed (HTTP {status}): {resp3}")
+    return att_key
+
+
+def get_item(item_key: str, api_key: str, user_id: str, local: bool = False) -> dict:
+    base = ZOTERO_LOCAL if local else ZOTERO_WEB
+    status, resp = _request("GET", f"{base}/users/{user_id}/items/{item_key}", key=api_key)
+    if status != 200:
+        raise RuntimeError(f"Zotero read-back failed (HTTP {status}): {resp}")
+    return resp
+
+
+def delete_item(item_key: str, api_key: str, user_id: str, local: bool = False) -> bool:
+    """Used by tests to clean up — deletes an item (and its attachment children)."""
+    base = ZOTERO_LOCAL if local else ZOTERO_WEB
+    status, resp = _request("DELETE", f"{base}/users/{user_id}/items/{item_key}", key=api_key)
+    return status == 204
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Ingest a paper candidate into Zotero (item + PDF attachment).")
+    ap.add_argument("--title", required=True)
+    ap.add_argument("--authors", default="", help="comma-separated 'Family, Given'")
+    ap.add_argument("--pdf", help="path to PDF to attach (optional)")
+    ap.add_argument("--doi", default="")
+    ap.add_argument("--arxiv-id", default="")
+    ap.add_argument("--venue", default="")
+    ap.add_argument("--year", default="")
+    ap.add_argument("--abstract", default="")
+    ap.add_argument("--api-key", default=os.environ.get("ZOTERO_API_KEY", ""))
+    ap.add_argument("--user-id", default=os.environ.get("ZOTERO_USER_ID", ""))
+    ap.add_argument("--local", action="store_true", help="use the local Zotero API (app must be running)")
+    ap.add_argument("--dry-run", action="store_true", help="print the payload and skip the API calls")
+    args = ap.parse_args()
+
+    cand = {"source": "arxiv" if args.arxiv_id else "crossref", "title": args.title,
+            "authors": [a.strip() for a in args.authors.split(",") if a.strip()],
+            "doi": args.doi, "arxiv_id": args.arxiv_id, "venue": args.venue,
+            "year": args.year, "abstract": args.abstract}
+    item = build_item(cand)
+
+    if args.dry_run:
+        print(json.dumps({"item": item, "pdf": args.pdf}, ensure_ascii=False, indent=2))
+        return 0
+
+    if not args.api_key:
+        print("No Zotero API key. Set ZOTERO_API_KEY, pass --api-key, or check 1Password.", file=sys.stderr)
+        return 1
+    user_id = args.user_id or ("0" if args.local else "")
+    if not user_id:
+        print("No Zotero user ID. Set ZOTERO_USER_ID or pass --user-id.", file=sys.stderr)
+        return 1
+
+    item_key = create_item(item, args.api_key, user_id, args.local)
+    print(f"Created Zotero item {item_key}")
+    if args.pdf:
+        attach_key = attach_pdf(args.pdf, item_key, args.api_key, user_id, args.local)
+        print(f"Attached PDF as {attach_key}")
+    saved = get_item(item_key, args.api_key, user_id, args.local)
+    print(f"Verified: {saved.get('data', {}).get('title', '?')} "
+          f"-> https://www.zotero.org/users/{user_id}/items/{item_key}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
