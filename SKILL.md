@@ -83,6 +83,16 @@ DOI (fallback: normalized title) and prints a numbered menu — never auto-pick
 a version and ingest silently. In agent mode, present the menu to the user
 and pass their choice with `--pick N`.
 
+## Library dedup (default on)
+
+Before the menu is shown, the pipeline fetches the Zotero library once and
+marks any candidate that already exists (matched by DOI, else normalized
+title — case-insensitive; attachments ignored). Existing items are reported
+with their zotero.org link, and if every found version is already in the
+library the run stops with "nothing to ingest" — no duplicates are ever
+created. Disable with `--no-dedup`. (Needs the API key; silently skips with
+a note when the key is missing.)
+
 ## Setup
 
 ```bash

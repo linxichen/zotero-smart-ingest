@@ -175,6 +175,48 @@ def get_item(item_key: str, api_key: str, user_id: str, local: bool = False) -> 
     return resp
 
 
+def fetch_library(api_key: str, user_id: str, local: bool = False) -> list[dict]:
+    """Fetch all non-attachment items from the library (key, DOI, title).
+
+    Paginated 100 at a time; used for ingest-time dedup.
+    """
+    base = ZOTERO_LOCAL if local else ZOTERO_WEB
+    items: list[dict] = []
+    start = 0
+    limit = 100
+    while True:
+        url = f"{base}/users/{user_id}/items?limit={limit}&start={start}&itemType=-attachment&format=json"
+        status, resp = _request("GET", url, key=api_key)
+        if status != 200 or not isinstance(resp, list):
+            break
+        items.extend(resp)
+        if len(resp) < limit:
+            break
+        start += limit
+    return items
+
+
+def _norm_title(t: str) -> str:
+    import re
+    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
+
+
+def library_match(cand: dict, library_items: list[dict]) -> dict | None:
+    """Return the matching library item for a candidate, by DOI or normalized
+    title (case-insensitive). Attachments are ignored."""
+    cand_doi = (cand.get("doi") or "").lower()
+    cand_title = _norm_title(cand.get("title"))
+    for it in library_items:
+        d = it.get("data", {})
+        if d.get("itemType") == "attachment":
+            continue
+        if cand_doi and (d.get("DOI") or "").lower() == cand_doi:
+            return it
+        if cand_title and _norm_title(d.get("title")) == cand_title:
+            return it
+    return None
+
+
 def delete_item(item_key: str, api_key: str, user_id: str, local: bool = False) -> bool:
     """Used by tests to clean up — deletes an item (and its attachment children)."""
     base = ZOTERO_LOCAL if local else ZOTERO_WEB

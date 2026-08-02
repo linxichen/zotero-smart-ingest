@@ -14,6 +14,8 @@ pick the best version when the same article exists in several forms
   browser-captured Scholar results (CDP path — see SKILL.md).
 - **Dedupe:** candidates are grouped by DOI (fallback: normalized title), so
   versions of the same article sit together in the menu.
+- **Library dedup:** before ingesting, existing items in your Zotero library
+  (matched by DOI or title) are detected and skipped — no duplicates, ever.
 - **Human in the loop:** the numbered menu is shown; nobody auto-picks a
   version for you. Agents can pass `--pick N` after showing the menu.
 - **Verified ingest:** PDF downloaded and magic-byte-checked, Zotero item

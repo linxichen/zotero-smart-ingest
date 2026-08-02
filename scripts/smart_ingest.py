@@ -22,7 +22,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from candidates import search_arxiv, search_crossref, unpaywall_enrich, group_candidates, print_menu  # noqa: E402
-from ingest import build_item, create_item, attach_pdf, get_item  # noqa: E402
+from ingest import build_item, create_item, attach_pdf, get_item, fetch_library, library_match  # noqa: E402
 import scholar  # noqa: E402
 
 USER_AGENT = "zotero-smart-ingest/0.1 (open research ingest; +https://github.com/linxichen/zotero-smart-ingest)"
@@ -56,6 +56,8 @@ def main() -> int:
     ap.add_argument("--cdp", action="store_true",
                     help="force Scholar search through Chrome CDP (auto-used if HTTP scrape is blocked)")
     ap.add_argument("--cdp-url", default="", help="CDP endpoint (default http://127.0.0.1:9222, or $CDP_URL)")
+    ap.add_argument("--no-dedup", action="store_true",
+                    help="skip checking the Zotero library for existing copies")
     ap.add_argument("--pick", type=int, help="skip the prompt and pick candidate N from the menu")
     ap.add_argument("--max", type=int, default=5)
     ap.add_argument("--email", default=os.environ.get("UNPAYWALL_EMAIL", ""), help="email for Unpaywall OA lookup")
@@ -91,6 +93,38 @@ def main() -> int:
     if not groups:
         print("No candidates found. Try a different query, DOI, or arXiv ID.", file=sys.stderr)
         return 1
+
+    # 2b. Dedup against the Zotero library (by DOI or normalized title).
+    if not args.no_dedup and args.api_key:
+        user_id_eff = args.user_id or ("0" if args.local else "")
+        if user_id_eff:
+            try:
+                library_items = fetch_library(args.api_key, user_id_eff, args.local)
+                existing: list[tuple[dict, dict]] = []  # (candidate, library item)
+                new_groups: list[list[dict]] = []
+                for g in groups:
+                    kept = []
+                    for c in g:
+                        hit = library_match(c, library_items)
+                        if hit:
+                            existing.append((c, hit))
+                        else:
+                            kept.append(c)
+                    if kept:
+                        new_groups.append(kept)
+                for c, hit in existing:
+                    key = hit.get("key", "?")
+                    print(f"Already in library: {c['title'][:80]} "
+                          f"(https://www.zotero.org/users/{user_id_eff}/items/{key})")
+                if not new_groups:
+                    print(f"\nAll {len(existing)} found version(s) already in your Zotero "
+                          "library — nothing to ingest.")
+                    return 0
+                groups = new_groups
+            except Exception as e:
+                print(f"library dedup failed (continuing without it): {e}", file=sys.stderr)
+    elif not args.no_dedup:
+        print("Note: no Zotero API key — skipping library dedup.", file=sys.stderr)
 
     flat = print_menu(groups)
 
