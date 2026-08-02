@@ -45,8 +45,12 @@ def _request(method: str, url: str, key: str | None = None, body: bytes | None =
         return e.code, {"error": detail[:600]}
 
 
-def build_item(cand: dict) -> dict:
-    """Build a Zotero v3 item JSON from a candidate dict (see candidates.py)."""
+def build_item(cand: dict, extra_tags: list[str] | None = None) -> dict:
+    """Build a Zotero v3 item JSON from a candidate dict (see candidates.py).
+
+    Tags: always "agent-ingested" plus any extra tags (e.g. ["quant"]).
+    """
+    tags = [{"tag": "agent-ingested"}] + [{"tag": t} for t in (extra_tags or [])]
     creators = []
     for a in cand.get("authors", [])[:25]:
         if ", " in a:
@@ -66,7 +70,7 @@ def build_item(cand: dict) -> dict:
             "url": f"https://arxiv.org/abs/{cand.get('arxiv_id', '')}",
             "DOI": cand.get("doi", ""),
             "extra": f"arXiv:{cand.get('arxiv_id', '')}",
-            "tags": [{"tag": "agent-ingested"}],
+            "tags": tags,
         }
     return {
         "itemType": "journalArticle",
@@ -76,7 +80,7 @@ def build_item(cand: dict) -> dict:
         "publicationTitle": cand.get("venue", ""),
         "DOI": cand.get("doi", ""),
         "abstractNote": cand.get("abstract", ""),
-        "tags": [{"tag": "agent-ingested"}],
+        "tags": tags,
     }
 
 
@@ -231,6 +235,28 @@ def library_match(cand: dict, library_items: list[dict]) -> dict | None:
     return None
 
 
+def add_tags(item_key: str, new_tags: list[str], api_key: str, user_id: str,
+             local: bool = False) -> dict:
+    """Add tags to an existing item (merges with current tags, then PATCH)."""
+    base = ZOTERO_LOCAL if local else ZOTERO_WEB
+    status, item = _request("GET", f"{base}/users/{user_id}/items/{item_key}", key=api_key)
+    if status != 200:
+        raise RuntimeError(f"Zotero read for tagging failed (HTTP {status}): {item}")
+    version = item.get("version")
+    cur = item.get("data", {}).get("tags", [])
+    existing = {t.get("tag") if isinstance(t, dict) else str(t) for t in cur}
+    merged = cur + [{"tag": t} for t in new_tags if t not in existing]
+    body = json.dumps({"tags": merged}).encode()
+    headers = {"Content-Type": "application/json"}
+    if version is not None:
+        headers["If-Unmodified-Since-Version"] = str(version)
+    status, resp = _request("PATCH", f"{base}/users/{user_id}/items/{item_key}",
+                            key=api_key, body=body, headers=headers)
+    if status != 204:
+        raise RuntimeError(f"Zotero tag update failed (HTTP {status}): {resp}")
+    return item
+
+
 def delete_item(item_key: str, api_key: str, user_id: str, local: bool = False) -> bool:
     """Used by tests to clean up — deletes an item (and its attachment children)."""
     base = ZOTERO_LOCAL if local else ZOTERO_WEB
@@ -251,6 +277,7 @@ def main() -> int:
     ap.add_argument("--api-key", default=os.environ.get("ZOTERO_API_KEY", ""))
     ap.add_argument("--user-id", default=os.environ.get("ZOTERO_USER_ID", ""))
     ap.add_argument("--local", action="store_true", help="use the local Zotero API (app must be running)")
+    ap.add_argument("--tags", default="", help="comma-separated extra tags (e.g. 'quant')")
     ap.add_argument("--dry-run", action="store_true", help="print the payload and skip the API calls")
     args = ap.parse_args()
 
@@ -258,7 +285,7 @@ def main() -> int:
             "authors": [a.strip() for a in args.authors.split(",") if a.strip()],
             "doi": args.doi, "arxiv_id": args.arxiv_id, "venue": args.venue,
             "year": args.year, "abstract": args.abstract}
-    item = build_item(cand)
+    item = build_item(cand, [t.strip() for t in args.tags.split(",") if t.strip()])
 
     if args.dry_run:
         print(json.dumps({"item": item, "pdf": args.pdf}, ensure_ascii=False, indent=2))

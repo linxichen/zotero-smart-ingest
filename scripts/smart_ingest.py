@@ -58,6 +58,7 @@ def main() -> int:
     ap.add_argument("--cdp-url", default="", help="CDP endpoint (default http://127.0.0.1:9222, or $CDP_URL)")
     ap.add_argument("--no-dedup", action="store_true",
                     help="skip checking the Zotero library for existing copies")
+    ap.add_argument("--tags", default="", help="comma-separated extra tags (e.g. 'quant')")
     ap.add_argument("--pick", type=int, help="skip the prompt and pick candidate N from the menu")
     ap.add_argument("--max", type=int, default=5)
     ap.add_argument("--email", default=os.environ.get("UNPAYWALL_EMAIL", ""), help="email for Unpaywall OA lookup")
@@ -160,7 +161,8 @@ def main() -> int:
         pdf_path = args.keep_pdf
 
     # 5. Ingest into Zotero
-    item = build_item(chosen)
+    extra_tags = [t.strip() for t in args.tags.split(",") if t.strip()]
+    item = build_item(chosen, extra_tags)
     if args.dry_run:
         print("\n[DRY RUN] would create this Zotero item:")
         import json
