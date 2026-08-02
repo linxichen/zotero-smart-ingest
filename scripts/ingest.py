@@ -201,18 +201,32 @@ def _norm_title(t: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
 
 
+def _tokens(t: str) -> set[str]:
+    return set(_norm_title(t).split())
+
+
+def _titles_match(a: str, b: str) -> bool:
+    """Title match: identical normalized, or token overlap >=80% of the shorter
+    (handles leading 'The', subtitle differences, unicode dashes etc.)."""
+    ta, tb = _tokens(a), _tokens(b)
+    if not ta or not tb:
+        return False
+    shorter = min(len(ta), len(tb))
+    return len(ta & tb) >= max(1, int(shorter * 0.8))
+
+
 def library_match(cand: dict, library_items: list[dict]) -> dict | None:
-    """Return the matching library item for a candidate, by DOI or normalized
-    title (case-insensitive). Attachments are ignored."""
+    """Return the matching library item for a candidate, by DOI (exact,
+    case-insensitive) or fuzzy title match. Attachments are ignored."""
     cand_doi = (cand.get("doi") or "").lower()
-    cand_title = _norm_title(cand.get("title"))
+    cand_title = cand.get("title") or ""
     for it in library_items:
         d = it.get("data", {})
         if d.get("itemType") == "attachment":
             continue
         if cand_doi and (d.get("DOI") or "").lower() == cand_doi:
             return it
-        if cand_title and _norm_title(d.get("title")) == cand_title:
+        if cand_title and _titles_match(cand_title, d.get("title") or ""):
             return it
     return None
 

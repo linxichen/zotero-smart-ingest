@@ -56,11 +56,35 @@ def _norm_title(t: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", (t or "").lower()).strip()
 
 
+_STOP = {"the", "a", "an", "of", "for", "and", "to", "in", "on", "with", "by",
+         "from", "or", "vs", "at", "is", "are", "be", "was", "were", "this", "that"}
+
+
+def _significant_tokens(text: str) -> set[str]:
+    return {w for w in _norm_title(text).split() if w not in _STOP and len(w) > 1}
+
+
+def _title_relevant(query: str, title: str) -> bool:
+    """Heuristic guard: does the result title plausibly match the query?
+
+    Protects against garbage from flaky/rate-limited APIs (arXiv has been
+    seen returning arbitrary recent submissions). Requires >=2 shared
+    significant tokens, or >=1 when the query is a very short title.
+    """
+    qtokens = _significant_tokens(query)
+    if not qtokens:
+        return True
+    overlap = qtokens & _significant_tokens(title)
+    return len(overlap) >= (2 if len(qtokens) > 2 else 1)
+
+
 def search_arxiv(query: str, max_results: int = 5) -> list[dict]:
     """Search arXiv by title/keywords, or fetch a specific paper by arXiv ID."""
     params = {"max_results": str(max_results), "sortBy": "relevance"}
+    by_id = False
     if ARXIV_ID_RE.match(query.strip()):
         params = {"id_list": query.strip().lower(), "max_results": "1"}
+        by_id = True
     else:
         params["search_query"] = f'all:"{query.strip()}"'
     xml_text = _fetch(f"{ARXIV_API}?{urllib.parse.urlencode(params)}")
@@ -72,10 +96,14 @@ def search_arxiv(query: str, max_results: int = 5) -> list[dict]:
         published = (entry.findtext(f"{ATOM}published", "") or "")[:10]
         updated = (entry.findtext(f"{ATOM}updated", "") or "")[:10]
         doi = _clean(entry.findtext(f"{ARXIV_ATOM}doi", "") or "").rstrip(".")
+        title = _clean(entry.findtext(f"{ATOM}title", ""))
+        # Relevance guard: drop API garbage that shares no words with the query.
+        if not by_id and not _title_relevant(query, title):
+            continue
         out.append({
             "source": "arxiv",
             "arxiv_id": arxiv_id,
-            "title": _clean(entry.findtext(f"{ATOM}title", "")),
+            "title": title,
             "authors": [_clean(a.findtext(f"{ATOM}name", "")) for a in entry.findall(f"{ATOM}author")],
             "published": published,
             "updated": updated,
