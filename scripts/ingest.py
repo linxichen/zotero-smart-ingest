@@ -154,16 +154,26 @@ def attach_pdf(pdf_path: str, parent_key: str, api_key: str, user_id: str, local
     if status != 200:
         raise RuntimeError(f"Zotero upload authorization failed (HTTP {status}): {resp}")
 
-    # 3. POST prefix + file + suffix to the given URL.
+    # 3. POST prefix + file + suffix to the given URL. The storage answers 201 with
+    #    an XML <PostResponse> body, so read it raw instead of json-decoding it.
     body = resp["prefix"].encode() + file_bytes + resp["suffix"].encode()
-    status, resp2 = _request("POST", resp["url"], body=body,
-                             headers={"Content-Type": resp["contentType"]})
-    if status != 201:
-        raise RuntimeError(f"Zotero file upload to storage failed (HTTP {status}): {resp2}")
+    up_req = urllib.request.Request(resp["url"], data=body,
+                                    headers={"Content-Type": resp["contentType"],
+                                             "User-Agent": USER_AGENT}, method="POST")
+    try:
+        with urllib.request.urlopen(up_req, timeout=120) as up_resp:
+            up_status = up_resp.status
+            up_body = up_resp.read()
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Zotero file upload to storage failed (HTTP {e.code}): {e.read()[:300]}")
+    if up_status != 201:
+        raise RuntimeError(f"Zotero file upload to storage failed (HTTP {up_status}): {up_body[:300]}")
 
-    # 4. Register the upload.
-    status, resp3 = _request("POST", f"{base}/users/{user_id}/items/{att_key}/file?upload={resp['uploadKey']}",
-                             key=api_key, body=b"",
+    # 4. Register the upload. uploadKey goes in the form body; a query string or
+    #    empty body gets HTTP 400 "POST data not provided".
+    status, resp3 = _request("POST", f"{base}/users/{user_id}/items/{att_key}/file",
+                             key=api_key,
+                             body=urllib.parse.urlencode({"upload": resp["uploadKey"]}).encode(),
                              headers={"Content-Type": "application/x-www-form-urlencoded",
                                       "If-None-Match": "*"})
     if status != 204:
